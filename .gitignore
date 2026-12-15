@@ -14,3 +14,6 @@ reports/
 agent_debug.png
 .DS_Store
 Icon?
+
+# Old / unused files kept on the laptop only (not needed by the app)
+old_versions/

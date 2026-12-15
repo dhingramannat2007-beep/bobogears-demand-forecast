@@ -1,9 +1,12 @@
-#WITHOUT API
+# Hand-entry version (no website needed).
+#   1. Run make_limits_template.py  -> creates limits_template.xlsx
+#   2. Manager types Min and Max for the warehouses to restock, saves the file
+#   3. Run this file                 -> creates order_recommendations.xlsx
 import os
 import pandas as pd
 
 # ─── Settings ─────────────────────────────────────────────────────────────────
-STOCK_FILE    = "/Users/mannat/Desktop/bobo_gear/InventoryData1.xlsx"          # Blinkit "Stock on Hand" report
+STOCK_FILE    = "/Users/mannat/Desktop/bobo_gear/reports/InventoryData1.xlsx"  # Blinkit "Stock on Hand" report
 LIMITS_FILE   = "/Users/mannat/Desktop/bobo_gear/limits_template.xlsx"        # Filled-in min/max template (optional)
 OUTPUT_FILE   = "/Users/mannat/Desktop/bobo_gear/order_recommendations.xlsx"  # Result
 

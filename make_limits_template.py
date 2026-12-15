@@ -1,7 +1,7 @@
 import pandas as pd
 
 # ─── Settings ─────────────────────────────────────────────────────────────────
-STOCK_FILE     = "/Users/mannat/Desktop/bobo_gear/InventoryData.xlsx"   # Blinkit "Stock on Hand" report
+STOCK_FILE     = "/Users/mannat/Desktop/bobo_gear/reports/InventoryData1.xlsx" # Blinkit "Stock on Hand" report
 TEMPLATE_FILE  = "/Users/mannat/Desktop/bobo_gear/limits_template.xlsx"  # Output template to fill in
 
 

@@ -8,3 +8,9 @@ limits_template.xlsx
 order_scanner.html
 
 reports/
+
+# Blinkit login session (contains live cookies, never upload)
+.browser_profile/
+agent_debug.png
+.DS_Store
+Icon?

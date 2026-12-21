@@ -6,11 +6,12 @@ Tells you how many units of each product to send to each Blinkit warehouse.
 
 ## Option A: the website (main way)
 
-Upload three things and download the order sheet:
+Drop all your Blinkit files into the one upload box. The app works out which file is which:
 
-1. **Monthly sales reports** (Excel, from Blinkit). More months give better predictions.
-2. **Inventory report** (Excel, from Blinkit). The app uses its "Last 30 days" column.
-3. **Min/Max limit files** (CSV, one per warehouse), from the "Get Blinkit Limits" bookmarklet.
+1. **Sales reports** (Excel): monthly, last 7 days or month to date. Repeated orders are counted once.
+2. **Inventory report** (Excel). This is the only file you must add.
+3. **Min/Max limit files** (CSV, one per warehouse), from the "Get Blinkit Limits" bookmarklet. Optional.
+4. **Ageing report** (CSV), so the app knows Blinkit's storage fee. Optional.
 
 To run it on your own computer instead:
 
@@ -27,19 +28,30 @@ python -m streamlit run app.py
 
 Both scripts read the inventory report from `reports/InventoryData1.xlsx`. Change `STOCK_FILE` at the top of each script to use a different file.
 
-## How the order is worked out
+## How the order is worked out (website)
 
-- **Predicted demand** = warehouse's sales in the last 30 days × product trend × (1 + safety buffer)
-- **Ideal order** = predicted demand − current stock (never below 0)
-- **Final order** = ideal order, kept between that product's Min and Max
+All the maths lives in `engine.py`:
 
-The website also adjusts for whether each product is selling more or less than usual (the "trend"). The hand-entry version doesn't.
+- **Speed**: units a day at each warehouse. The last 7 days count 50%, days 8 to 15 count 30%, days 16 to 30 count 20%.
+- **Cover**: days the shipment must last = days between shipments (default 7) + delivery time (default 3).
+- **Cushion**: extra units in case sales jump. Bigger for products whose sales swing a lot, and bigger when running out costs much more than Blinkit's storage fee.
+- **Order** = speed × cover + cushion − stock − stock on the way, kept between that product's Min and Max.
+
+Every line in the result says why, in words.
+
+The hand-entry version (Option B) still uses the old formula: last 30 days × 1.15 − stock.
+
+### Checking accuracy
+
+`python backtest.py reports/` tests the speed estimate against today's formula on your own reports. Nothing leaves the laptop.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| `app.py` | The website |
+| `app.py` | The website (screens only) |
+| `engine.py` | All the forecast maths |
+| `backtest.py` | Accuracy test on your own reports |
 | `requirements.txt` | Python packages the website needs |
 | `.streamlit/config.toml` | Website colours |
 | `make_limits_template.py` | Makes the blank Min/Max sheet for hand entry |

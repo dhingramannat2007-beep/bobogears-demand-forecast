@@ -17,3 +17,6 @@ Icon?
 
 # Old / unused files kept on the laptop only (not needed by the app)
 old_versions/
+
+# Supabase keys for running locally (never upload)
+.streamlit/secrets.toml

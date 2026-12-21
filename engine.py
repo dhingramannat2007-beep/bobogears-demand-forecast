@@ -42,6 +42,12 @@ SPEED_WEIGHTS = {"last_7": 0.5, "days_8_15": 0.3, "days_16_30": 0.2}
 
 
 # ─── Reading Blinkit files ────────────────────────────────────────────────────
+def rewind(file):
+    """Go back to the start of an uploaded file, so it can be read again."""
+    if hasattr(file, "seek"):
+        file.seek(0)
+
+
 def detect_kind(file):
     """
     Look inside an uploaded file and say what it is, so the seller can drop
@@ -49,6 +55,7 @@ def detect_kind(file):
     or 'unknown'.
     """
     name = getattr(file, "name", str(file)).lower()
+    rewind(file)
     try:
         if name.endswith(".csv"):
             cols = set(pd.read_csv(file, nrows=0).columns)
@@ -56,8 +63,7 @@ def detect_kind(file):
             head = pd.read_excel(file, header=None, nrows=4)
             cols = set(head.astype(str).values.ravel())
     finally:
-        if hasattr(file, "seek"):
-            file.seek(0)  # rewind so the file can be read again
+        rewind(file)
     if {"Order Id", "Order Date", "Quantity"} <= cols:
         return "sales"
     if {"Warehouse Facility Name", "Total sellable", "Last 30 days"} <= cols:
@@ -73,6 +79,7 @@ def read_sales(files):
     """All sales reports combined into one table of orders, each order once."""
     frames = []
     for f in files:
+        rewind(f)
         d = pd.read_excel(f)[["Order Id", "Order Date", "UPC", "Product Name",
                               "Quantity", "Selling Price (Rs)"]].copy()
         frames.append(d)
@@ -90,9 +97,9 @@ def read_inventory(file):
     The Blinkit inventory report: one row per product per warehouse.
     Also returns the date the report was generated (written in its first cell).
     """
+    rewind(file)
     first = str(pd.read_excel(file, header=None, nrows=1).iloc[0, 0])
-    if hasattr(file, "seek"):
-        file.seek(0)
+    rewind(file)
     m = re.search(r"(\d{4}-\d{2}-\d{2})", first)
     generated = pd.Timestamp(m.group(1)) if m else None
 
@@ -113,6 +120,8 @@ def read_inventory(file):
 
 def read_limits(files):
     """Min/Max CSVs from the 'Get Blinkit Limits' bookmarklet (one per warehouse)."""
+    for f in files:
+        rewind(f)
     lim = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
     lim["UPC"] = lim["UPC"].astype(str).str.strip()
     lim["Warehouse"] = lim["Warehouse"].astype(str).str.strip()
@@ -123,6 +132,7 @@ def read_limits(files):
 
 def storage_fee_from_ageing(file):
     """Average storage fee per unit per day (Rs) from Blinkit's ageing report."""
+    rewind(file)
     a = pd.read_csv(file)
     fee = a["Per unit charge (Rs)"].astype(str).str.extract(r"([\d.]+)")[0].astype(float)
     units = pd.to_numeric(a["Sellable Inventory (in Units)"], errors="coerce").fillna(0)
@@ -192,17 +202,67 @@ def in_stock_target(price, cover_days, cfg=DEFAULTS):
     return min(max(target, cfg["min_in_stock"]), cfg["max_in_stock"])
 
 
+# ─── Learning delivery time and shipping rhythm from saved reports ────────────
+def learn_rules(snapshots, min_events=2):
+    """
+    Look through saved inventory reports, oldest first, for each product at
+    each warehouse:
+      - "Incoming" goes above 0      -> a shipment was booked (dispatch day)
+      - later, "Incoming" goes down  -> that shipment arrived
+    Delivery days = arrival - booking. Because reports are only taken now
+    and then, the arrival is placed halfway between the two reports.
+    Shipping rhythm = typical gap between arrivals at that warehouse.
+    Returns one row per warehouse that has enough examples.
+    """
+    if snapshots is None or snapshots.empty:
+        return pd.DataFrame(columns=["Warehouse", "Delivery days", "Ship every", "Examples"])
+    leads, arrivals = {}, {}
+    for (wh, upc), g in snapshots.sort_values("Date").groupby(["Warehouse", "UPC"]):
+        booked = None
+        prev = None
+        for _, row in g.iterrows():
+            if prev is not None:
+                if row["Incoming"] > prev["Incoming"] and booked is None:
+                    booked = prev["Date"] + (row["Date"] - prev["Date"]) / 2
+                if row["Incoming"] < prev["Incoming"]:
+                    landed = prev["Date"] + (row["Date"] - prev["Date"]) / 2
+                    arrivals.setdefault(wh, set()).add(landed.normalize())
+                    if booked is not None:
+                        leads.setdefault(wh, []).append((landed - booked).days)
+                    booked = None if row["Incoming"] == 0 else booked
+            elif row["Incoming"] > 0:
+                booked = row["Date"]
+            prev = row
+    rows = []
+    for wh in set(leads) | set(arrivals):
+        lead = sorted(leads.get(wh, []))
+        days = sorted(arrivals.get(wh, []))
+        gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
+        if len(lead) < min_events and len(gaps) < min_events:
+            continue
+        rows.append({
+            "Warehouse": wh,
+            "Delivery days": int(min(max(lead[len(lead) // 2], 1), 21)) if len(lead) >= min_events
+                             else DEFAULTS["lead_time_days"],
+            "Ship every": int(min(max(gaps[len(gaps) // 2], 3), 45)) if len(gaps) >= min_events
+                          else DEFAULTS["ship_every_days"],
+            "Examples": len(lead) + len(gaps),
+        })
+    return pd.DataFrame(rows, columns=["Warehouse", "Delivery days", "Ship every", "Examples"])
+
+
 # ─── All steps together ───────────────────────────────────────────────────────
-def plan_orders(inv, sales=None, limits=None, cfg=None):
+def plan_orders(inv, sales=None, limits=None, cfg=None, rules=None, snapshots=None):
     """
     Work out how much to send to each warehouse.
-    inv    : inventory report (from read_inventory)
-    sales  : sales history (from read_sales), optional but improves the cushion
-    limits : Min/Max files (from read_limits), optional
+    inv       : latest inventory report (from read_inventory)
+    sales     : sales history (from read_sales), optional but improves the cushion
+    limits    : Min/Max files (from read_limits), optional
+    rules     : learned delivery time / shipping rhythm per warehouse (learn_rules)
+    snapshots : all saved inventory reports, used when a product is sold out
     """
     cfg = {**DEFAULTS, **(cfg or {})}
     df = inv.copy()
-    cover = cfg["ship_every_days"] + cfg["lead_time_days"]
 
     # Live stock from the Min/Max page beats the inventory report, if we have it.
     if limits is not None and len(limits):
@@ -217,8 +277,35 @@ def plan_orders(inv, sales=None, limits=None, cfg=None):
         df["Min"] = pd.NA
         df["Max"] = pd.NA
 
+    # Delivery time and shipping rhythm: learned per warehouse where we can,
+    # the defaults everywhere else.
+    df["_wh"] = df["Warehouse"].map(normalize_wh)
+    df["Delivery days"] = cfg["lead_time_days"]
+    df["Ship every"] = cfg["ship_every_days"]
+    df["Learned"] = False
+    if rules is not None and len(rules):
+        r = rules.assign(_wh=rules["Warehouse"].map(normalize_wh)).set_index("_wh")
+        has = df["_wh"].isin(r.index)
+        df.loc[has, "Delivery days"] = df.loc[has, "_wh"].map(r["Delivery days"]).astype(int)
+        df.loc[has, "Ship every"] = df.loc[has, "_wh"].map(r["Ship every"]).astype(int)
+        df.loc[has, "Learned"] = True
+    df = df.drop(columns="_wh")
+
     # 1. Speed
     df["Units a day"] = blended_speed(df["Sold 7d"], df["Sold 15d"], df["Sold 30d"]).clip(lower=0)
+    # A sold-out product can't sell, so its recent sales understate demand.
+    # Use its best 30 days from the last 90 days of saved reports instead.
+    df["Sold out"] = (df["Stock"] <= 0) & (df["Incoming"] <= 0)
+    if snapshots is not None and len(snapshots):
+        recent = snapshots[snapshots["Date"] >= snapshots["Date"].max() - pd.Timedelta(days=90)]
+        best = (recent.groupby(["Warehouse", "UPC"])["Sold 30d"].max() / 30).rename("_best")
+        df = df.merge(best, left_on=["Warehouse", "UPC"], right_index=True, how="left")
+        better = df["Sold out"] & (df["_best"] > df["Units a day"])
+        df.loc[better, "Units a day"] = df.loc[better, "_best"]
+        df["Sold out"] = better  # only mention it where it changed the speed
+        df = df.drop(columns="_best")
+    else:
+        df["Sold out"] = False
 
     # Swing and price per product come from the sales history, if uploaded.
     if sales is not None and len(sales):
@@ -230,13 +317,13 @@ def plan_orders(inv, sales=None, limits=None, cfg=None):
     df["Price"] = df["UPC"].map(price).fillna(1000)
 
     # 2-3. Cover and need
-    df["Cover days"] = cover
-    df["Need"] = df["Units a day"] * cover
+    df["Cover days"] = (df["Ship every"] + df["Delivery days"]).astype(int)
+    df["Need"] = df["Units a day"] * df["Cover days"]
 
     # 4. Cushion = z x (typical swing over the cover period)
-    df["In-stock target"] = df["Price"].map(lambda p: in_stock_target(p, cover, cfg))
+    df["In-stock target"] = [in_stock_target(p, c, cfg) for p, c in zip(df["Price"], df["Cover days"])]
     z = df["In-stock target"].map(NormalDist().inv_cdf)
-    df["Cushion"] = z * (df["Units a day"] * df["Swing"] * cover) ** 0.5
+    df["Cushion"] = z * (df["Units a day"] * df["Swing"] * df["Cover days"]) ** 0.5
 
     # 5. Order
     raw = df["Need"] + df["Cushion"] - df["Stock"] - df["Incoming"]
@@ -250,7 +337,10 @@ def plan_orders(inv, sales=None, limits=None, cfg=None):
     df["Final Order"] = df.apply(clamp, axis=1)
 
     df["Why"] = df.apply(lambda r: (
-        f"Sells {r['Units a day']:.1f}/day; needs {cover} days of cover = {r['Need']:.0f}"
+        ("Sold out now, so using its best recent month. " if r["Sold out"] else "")
+        + f"Sells {r['Units a day']:.1f}/day; needs {r['Cover days']} days of cover"
+        + (" (learned)" if r["Learned"] else "")
+        + f" = {r['Need']:.0f}"
         f" + {r['Cushion']:.0f} cushion ({r['In-stock target']:.0%} in-stock aim)"
         f" - {r['Stock']} in stock - {r['Incoming']} on the way"
         + (f"; kept within Min {int(r['Min'])}/Max {int(r['Max'])}"

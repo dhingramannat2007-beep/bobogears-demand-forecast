@@ -2,7 +2,7 @@
 Where the app keeps each business's data.
 
 Two kinds of store, with the same buttons:
-  - SupabaseStore: the real one. Sign-in with a 6-digit email code, and a
+  - SupabaseStore: the real one. Sign-in with Google, and a
     database where each business only sees its own rows (rules are in
     supabase/setup.sql).
   - MemoryStore: used when Supabase isn't set up (for example on a laptop).
@@ -97,12 +97,10 @@ class SupabaseStore:
         self.db = create_client(url, key)
         self.business_id = None
 
-    # Sign-in with a 6-digit code sent by email (no password)
-    def send_code(self, email):
-        self.db.auth.sign_in_with_otp({"email": email, "options": {"should_create_user": True}})
-
-    def verify_code(self, email, code):
-        res = self.db.auth.verify_otp({"email": email, "token": code.strip(), "type": "email"})
+    # Sign-in: Streamlit signs the person in with Google, then hands
+    # Google's ID token to Supabase, which checks it and opens a session.
+    def sign_in_with_google(self, id_token):
+        res = self.db.auth.sign_in_with_id_token({"provider": "google", "token": id_token})
         return res.user is not None
 
     def user_email(self):

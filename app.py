@@ -11,7 +11,7 @@ import store as stores
 # BoboGears Demand Forecast — web app (version 3: accounts and memory)
 #
 # What it does:
-#   1. The seller signs in with a 6-digit code sent to their email.
+#   1. The seller signs in with their Google account.
 #   2. They drop their Blinkit files in one box. The app works out which file
 #      is which and SAVES them, so next time only new files are needed.
 #   3. engine.py learns each warehouse's delivery time and shipping rhythm
@@ -74,27 +74,32 @@ db = st.session_state.store
 
 st.title("📦 BoboGears Demand Forecast")
 
-# ─── Sign-in ──────────────────────────────────────────────────────────────────
+# ─── Sign-in with Google ──────────────────────────────────────────────────────
+def google_ready():
+    try:
+        return "auth" in st.secrets
+    except Exception:
+        return False
+
+
 if db.needs_sign_in and not st.session_state.get("email"):
-    st.caption("Sign in with your email. We'll send you a 6-digit code, so there's no password.")
-    email = st.text_input("Email")
-    if st.button("Send me a code", disabled=not email):
-        try:
-            db.send_code(email)
-            st.session_state.code_sent_to = email
-        except Exception as e:
-            st.error(f"Couldn't send the code: {e}")
-    if st.session_state.get("code_sent_to"):
-        st.info(f"Code sent to {st.session_state.code_sent_to}. It can take a minute to arrive.")
-        code = st.text_input("6-digit code", max_chars=6)
-        if st.button("Sign in", disabled=len(code.strip()) < 6):
-            try:
-                if db.verify_code(st.session_state.code_sent_to, code):
-                    st.session_state.email = st.session_state.code_sent_to
-                    st.rerun()
-            except Exception:
-                st.error("That code didn't work. Check it, or ask for a new one.")
-    st.stop()
+    if not google_ready():
+        st.error("Sign-in isn't set up yet: the [auth] section is missing from the app's "
+                 "Secrets. See docs/setup-supabase.md.")
+        st.stop()
+    if not st.user.is_logged_in:
+        st.caption("Sign in with your Google account. Your Blinkit password is never needed.")
+        st.button("Sign in with Google", on_click=st.login, type="primary")
+        st.stop()
+    # Google has signed the person in. Now let the database check the same sign-in.
+    try:
+        db.sign_in_with_google(st.user.tokens["id"])
+        st.session_state.email = st.user.email
+    except Exception:
+        # Google's sign-in pass lasts about an hour. If it's old, sign in again.
+        st.warning("Your sign-in has expired. Please sign in again.")
+        st.button("Sign in again", on_click=st.logout)
+        st.stop()
 
 # ─── Which business? ──────────────────────────────────────────────────────────
 if db.needs_sign_in:
@@ -119,7 +124,7 @@ if db.needs_sign_in:
     if st.sidebar.button("Sign out"):
         db.sign_out()
         st.session_state.clear()
-        st.rerun()
+        st.logout()
 
 # ─── Step 1: one upload box ───────────────────────────────────────────────────
 st.header("1. Add your latest Blinkit files")

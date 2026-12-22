@@ -6,7 +6,7 @@ Tells you how many units of each product to send to each Blinkit warehouse.
 
 ## Option A: the website (main way)
 
-Sign in with your email (a 6-digit code, no password). Then drop your Blinkit files into the one upload box. Everything is saved, so next time you only add new files. Setup steps: [docs/setup-supabase.md](docs/setup-supabase.md). Without that setup the app still works, but forgets files when you close the tab. The app works out which file is which:
+Sign in with your Google account. Then drop your Blinkit files into the one upload box. Everything is saved, so next time you only add new files. Setup steps: [docs/setup-supabase.md](docs/setup-supabase.md). Without that setup the app still works, but forgets files when you close the tab. The app works out which file is which:
 
 1. **Sales reports** (Excel): monthly, last 7 days or month to date. Repeated orders are counted once.
 2. **Inventory report** (Excel). This is the only file you must add.

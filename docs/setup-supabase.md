@@ -9,6 +9,7 @@ Keep the **Client secret** and **cookie secret** below private: paste them only 
 1. In Supabase, open your project and click **SQL Editor** in the left menu, then **New query**.
 2. Paste all of [`supabase/setup.sql`](../supabase/setup.sql) and click **Run**. If Supabase warns about "destructive operations", click **Run query**: the script only creates tables and rules.
 3. You should see "Success. No rows returned".
+4. When the app is updated (for example, the Chrome extension added two tables in Dec 2026), run the whole file again. It only adds what is missing and never deletes your data.
 
 ## 2. Make a Google sign-in key (Google Cloud)
 

@@ -46,6 +46,14 @@ The hand-entry version (Option B) still uses the old formula: last 30 days × 1.
 
 `python backtest.py reports/` tests the speed estimate against today's formula on your own reports. Nothing leaves the laptop.
 
+## Chrome extension (automatic reports)
+
+The `extension/` folder is a Chrome extension that sends Blinkit reports from Seller
+Hub to the app by itself, using the seller's existing Seller Hub login (it never sees
+passwords, OTPs or cookies). The seller links it once with a code from the app's sidebar.
+Files it sends wait in the `inbox` table and are read the next time the app opens.
+See [`extension/README.md`](extension/README.md) for install steps and status.
+
 ## Files
 
 | File | What it does |
@@ -54,6 +62,7 @@ The hand-entry version (Option B) still uses the old formula: last 30 days × 1.
 | `engine.py` | All the forecast maths, and learning delivery time and shipping rhythm |
 | `store.py` | Saving and loading each business's data (Supabase) |
 | `supabase/setup.sql` | Creates the database tables and privacy rules |
+| `extension/` | Chrome extension that sends Seller Hub reports to the app |
 | `backtest.py` | Accuracy test on your own reports |
 | `requirements.txt` | Python packages the website needs |
 | `.streamlit/config.toml` | Website colours |

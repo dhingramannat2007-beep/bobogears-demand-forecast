@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 14px/1.4 Georgia, serif; width: 320px; margin: 0; padding: 14px; color: #2F4156; background: #fff; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  p { margin: 6px 0; }
+  .muted { color: #567C8D; font-size: 12px; }
+  textarea, input { width: 100%; box-sizing: border-box; font: 12px monospace; border: 1px solid #C8D9E6; border-radius: 6px; padding: 6px; }
+  button { background: #2F4156; color: #fff; border: 0; border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer; margin: 6px 6px 0 0; }
+  button.plain { background: #F5EFEB; color: #2F4156; }
+  #msg { margin-top: 8px; white-space: pre-wrap; }
+  .err { color: #a33; }
+  ul { padding-left: 16px; margin: 4px 0; font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>📦 BOBO Gears Sync</h1>
+
+  <section id="unlinked" hidden>
+    <p>Paste the link code from the forecast app (sidebar, <b>Connect the Chrome extension</b>).</p>
+    <textarea id="code" rows="4" placeholder="BOBO-…"></textarea>
+    <button id="link">Link</button>
+    <p class="muted">You only do this once. Your Blinkit password is never needed.</p>
+  </section>
+
+  <section id="linked" hidden>
+    <p>Linked to <b id="biz"></b>.</p>
+    <p class="muted" id="last"></p>
+    <button id="sync">Sync now</button>
+    <button id="limits" class="plain">Send Min/Max from this page</button>
+    <div id="wh" hidden>
+      <p>Which warehouse is this page for?</p>
+      <input id="whname" placeholder="e.g. Bengaluru B3">
+      <button id="whsend">Send</button>
+    </div>
+    <ul id="history"></ul>
+    <button id="unlink" class="plain">Unlink</button>
+  </section>
+
+  <div id="msg"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

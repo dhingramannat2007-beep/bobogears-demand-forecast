@@ -139,7 +139,12 @@ if db.needs_sign_in:
             st.code(st.session_state.link_code, language=None, wrap_lines=True)
             st.caption("Copy this into the extension now. It's only shown once, and anyone who has "
                        "it can send files to your account, so don't share it.")
-        for link in db.links():
+        try:
+            links = db.links()
+        except Exception:  # setup.sql not re-run yet, so the tables are missing
+            links = []
+            st.caption("Run supabase/setup.sql again in Supabase to switch this on.")
+        for link in links:
             used = (f"last sent {pd.Timestamp(link['last_used']):%d %b, %H:%M}"
                     if link["last_used"] else "not used yet")
             c1, c2 = st.columns([3, 1])
@@ -176,7 +181,10 @@ def summary(kinds):
 
 # Files the extension sent since last time. Each is read on its own, so one
 # bad file can't hold up the rest.
-waiting = db.inbox_waiting()
+try:
+    waiting = db.inbox_waiting()
+except Exception:  # setup.sql not re-run yet
+    waiting = []
 if waiting:
     found = {"sales": [], "inventory": [], "limits": [], "ageing": [], "unknown": []}
     with st.spinner(f"Reading {len(waiting)} file(s) the extension sent…"):

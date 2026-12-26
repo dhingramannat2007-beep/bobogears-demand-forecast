@@ -150,3 +150,91 @@ grant select, insert, update, delete on all tables in schema public to authentic
 revoke all on all tables in schema public from anon;
 revoke execute on function public.create_business(text), public.accept_invites(), public.is_member(uuid) from public, anon;
 grant execute on function public.create_business(text), public.accept_invites(), public.is_member(uuid) to authenticated;
+
+-- ─── Chrome extension: link once, then send reports by itself ───────────────
+-- The app makes a one-time "link code" for a business. The seller pastes it
+-- into the extension. The extension then sends report files with that code,
+-- without anyone signing in. Only a fingerprint (hash) of the code is kept,
+-- so even someone reading this table can't send files as you.
+create table if not exists public.sync_links (
+  id          uuid primary key default gen_random_uuid(),
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  code_hash   bytea not null unique,
+  label       text,
+  created_by  uuid references auth.users(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  last_used   timestamptz,
+  revoked     boolean not null default false
+);
+
+-- Files the extension has sent, waiting for the app to read them.
+create table if not exists public.inbox (
+  id           bigint generated always as identity primary key,
+  business_id  uuid not null references public.businesses(id) on delete cascade,
+  link_id      uuid references public.sync_links(id) on delete set null,
+  filename     text not null,
+  content      bytea not null,
+  received_at  timestamptz not null default now(),
+  processed_at timestamptz,
+  note         text
+);
+create index if not exists inbox_waiting on public.inbox (business_id) where processed_at is null;
+
+alter table public.sync_links enable row level security;
+alter table public.inbox      enable row level security;
+
+drop policy if exists "members see links" on public.sync_links;
+create policy "members see links" on public.sync_links
+  for select to authenticated using (public.is_member(business_id));
+drop policy if exists "members revoke links" on public.sync_links;
+create policy "members revoke links" on public.sync_links
+  for update to authenticated using (public.is_member(business_id)) with check (public.is_member(business_id));
+drop policy if exists "members only" on public.inbox;
+create policy "members only" on public.inbox for all to authenticated
+  using (public.is_member(business_id)) with check (public.is_member(business_id));
+
+-- Make a new link code for a business (members only). The code is shown once.
+create or replace function public.create_sync_code(bid uuid, link_label text default null)
+returns text language plpgsql volatile security definer set search_path = public as $$
+declare code text;
+begin
+  if not public.is_member(bid) then raise exception 'not a member of this business'; end if;
+  code := 'bgx_' || replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  insert into public.sync_links(business_id, code_hash, label, created_by)
+    values (bid, sha256(convert_to(code, 'UTF8')), link_label, auth.uid());
+  return code;
+end $$;
+
+-- Which business does this code belong to? Used by the extension to say "Linked to …".
+create or replace function public.sync_whoami(code text)
+returns text language sql stable security definer set search_path = public as $$
+  select b.name from public.sync_links l join public.businesses b on b.id = l.business_id
+  where l.code_hash = sha256(convert_to(code, 'UTF8')) and not l.revoked;
+$$;
+
+-- The extension sends one file (base64 text). Returns the business name.
+create or replace function public.sync_push(code text, filename text, content_b64 text)
+returns text language plpgsql volatile security definer set search_path = public as $$
+declare l public.sync_links; bname text;
+begin
+  select * into l from public.sync_links
+    where code_hash = sha256(convert_to(code, 'UTF8')) and not revoked;
+  if l.id is null then raise exception 'link code not recognised'; end if;
+  if length(content_b64) > 20000000 then raise exception 'file too big (15 MB max)'; end if;
+  if (select count(*) from public.inbox where business_id = l.business_id
+        and received_at > now() - interval '1 day') >= 200 then
+    raise exception 'too many files today';
+  end if;
+  insert into public.inbox(business_id, link_id, filename, content)
+    values (l.business_id, l.id, left(filename, 200), decode(content_b64, 'base64'));
+  update public.sync_links set last_used = now() where id = l.id;
+  select name into bname from public.businesses where id = l.business_id;
+  return bname;
+end $$;
+
+grant select, insert, update, delete on public.sync_links, public.inbox to authenticated;
+revoke all on public.sync_links, public.inbox from anon;
+revoke execute on function public.create_sync_code(uuid, text) from public, anon;
+grant execute on function public.create_sync_code(uuid, text) to authenticated;
+-- The extension isn't signed in, so these two must work for anyone holding a valid code.
+grant execute on function public.sync_whoami(text), public.sync_push(text, text, text) to anon, authenticated;

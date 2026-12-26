@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "BOBO Gears Sync",
+  "version": "0.1.0",
+  "description": "Sends your Blinkit Seller Hub reports to your BoboGears forecast app, so you never download or upload them by hand.",
+  "permissions": ["storage", "alarms", "scripting", "activeTab"],
+  "host_permissions": ["https://*.blinkit.com/*", "https://*.supabase.co/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "BOBO Gears Sync" }
+}

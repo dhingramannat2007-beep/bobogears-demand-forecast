@@ -126,13 +126,84 @@ if db.needs_sign_in:
         st.session_state.clear()
         st.logout()
 
+# ─── Chrome extension: link once ──────────────────────────────────────────────
+if db.needs_sign_in:
+    with st.sidebar.expander("Connect the Chrome extension"):
+        st.caption("The extension fetches your Blinkit reports from Seller Hub and sends them "
+                   "here by itself. Make a link code, then paste it into the extension once.")
+        label = st.text_input("Which computer is this for?", placeholder="e.g. Office laptop")
+        if st.button("Make a link code"):
+            st.session_state.link_code = db.new_link_code(secret("SUPABASE_URL"), secret("SUPABASE_KEY"),
+                                                          label.strip() or None)
+        if st.session_state.get("link_code"):
+            st.code(st.session_state.link_code, language=None, wrap_lines=True)
+            st.caption("Copy this into the extension now. It's only shown once, and anyone who has "
+                       "it can send files to your account, so don't share it.")
+        for link in db.links():
+            used = (f"last sent {pd.Timestamp(link['last_used']):%d %b, %H:%M}"
+                    if link["last_used"] else "not used yet")
+            c1, c2 = st.columns([3, 1])
+            c1.write(f"**{link['label'] or 'Unnamed'}**: {used}")
+            if c2.button("Remove", key=f"rm{link['id']}"):
+                db.revoke_link(link["id"])
+                st.rerun()
+
+
+# ─── Saving files (from the upload box or the extension) ─────────────────────
+def save_files(files):
+    """Work out what each file is and save it. Returns what was found."""
+    kinds = {"sales": [], "inventory": [], "limits": [], "ageing": [], "unknown": []}
+    for f in files:
+        try:
+            kinds[engine.detect_kind(f)].append(f)
+        except Exception:
+            kinds["unknown"].append(f)
+    if kinds["sales"]:
+        db.save_sales(engine.read_sales(kinds["sales"]))
+    for f in kinds["inventory"]:
+        inv, on = engine.read_inventory(f)
+        db.save_inventory(inv, on or pd.Timestamp.today().normalize())
+    if kinds["limits"]:
+        db.save_limits(engine.read_limits(kinds["limits"]), pd.Timestamp.today().normalize())
+    if kinds["ageing"]:
+        st.session_state.storage_fee = round(engine.storage_fee_from_ageing(kinds["ageing"][0]), 2)
+    return kinds
+
+
+def summary(kinds):
+    return ", ".join(f"{len(v)} {k}" for k, v in kinds.items() if v and k != "unknown")
+
+
+# Files the extension sent since last time. Each is read on its own, so one
+# bad file can't hold up the rest.
+waiting = db.inbox_waiting()
+if waiting:
+    found = {"sales": [], "inventory": [], "limits": [], "ageing": [], "unknown": []}
+    with st.spinner(f"Reading {len(waiting)} file(s) the extension sent…"):
+        for f in waiting:
+            try:
+                kinds = save_files([f])
+                note = "skipped: not a Blinkit report" if kinds["unknown"] else "saved"
+                for k, v in kinds.items():
+                    found[k] += v
+            except Exception as e:
+                note = f"couldn't read: {e}"[:300]
+                found["unknown"].append(f)
+            db.inbox_done(f.inbox_id, note)
+    if summary(found):
+        st.success(f"New from the extension: {summary(found)}.")
+    if found["unknown"]:
+        st.warning("Some files the extension sent weren't Blinkit reports and were skipped: "
+                   + ", ".join(f.name for f in found["unknown"]))
+
 # ─── Step 1: one upload box ───────────────────────────────────────────────────
 st.header("1. Add your latest Blinkit files")
 st.write(
     "Drop any mix of: **sales reports** (monthly, last 7 days or month to date), the "
     "**inventory report**, **Min/Max limit files** from the bookmarklet, and the **ageing "
     "report**. "
-    + ("Everything is saved, so next time you only need to add new files."
+    + ("Everything is saved, so next time you only need to add new files. With the Chrome "
+       "extension connected, you don't need this box at all."
        if db.needs_sign_in else
        "Supabase isn't set up, so files are forgotten when you close this tab.")
 )
@@ -141,25 +212,13 @@ uploads = st.file_uploader("Blinkit files", type=["xlsx", "csv"], accept_multipl
 saved = st.session_state.setdefault("saved_files", set())
 new = [f for f in uploads or [] if hashlib.md5(f.getvalue()).hexdigest() not in saved]
 if new:
-    kinds = {"sales": [], "inventory": [], "limits": [], "ageing": [], "unknown": []}
-    for f in new:
-        kinds[engine.detect_kind(f)].append(f)
     with st.spinner("Saving your files…"):
-        if kinds["sales"]:
-            db.save_sales(engine.read_sales(kinds["sales"]))
-        for f in kinds["inventory"]:
-            inv, on = engine.read_inventory(f)
-            db.save_inventory(inv, on or pd.Timestamp.today().normalize())
-        if kinds["limits"]:
-            db.save_limits(engine.read_limits(kinds["limits"]), pd.Timestamp.today().normalize())
-        if kinds["ageing"]:
-            st.session_state.storage_fee = round(engine.storage_fee_from_ageing(kinds["ageing"][0]), 2)
+        kinds = save_files(new)
     for f in new:
-        if engine.detect_kind(f) != "unknown":
+        if f not in kinds["unknown"]:
             saved.add(hashlib.md5(f.getvalue()).hexdigest())
-    found = ", ".join(f"{len(v)} {k}" for k, v in kinds.items() if v and k != "unknown")
-    if found:
-        st.success(f"Saved: {found}.")
+    if summary(kinds):
+        st.success(f"Saved: {summary(kinds)}.")
     if kinds["unknown"]:
         st.warning("Couldn't tell what these are, so they were skipped: "
                    + ", ".join(f.name for f in kinds["unknown"]))
@@ -186,7 +245,7 @@ with st.expander("What the app knows so far"):
     st.write(f"- **Min/Max limits saved for:** {limits['Warehouse'].nunique() if limits is not None else 0} warehouses")
     if len(rules):
         st.write("- **Learned from your reports** (delivery time and how often stock arrives):")
-        st.dataframe(rules, hide_index=True, use_container_width=True)
+        st.dataframe(rules, hide_index=True, width="stretch")
     st.caption(
         f"Everywhere else the app assumes stock is sent every {engine.DEFAULTS['ship_every_days']} days and "
         f"takes {engine.DEFAULTS['lead_time_days']} days to arrive, until it has seen at least two "
@@ -233,11 +292,11 @@ if to_send.empty:
                "until the next shipment.")
 else:
     st.dataframe(to_send[show].sort_values(["Warehouse", "Item Name"]),
-                 use_container_width=True, hide_index=True)
+                 width="stretch", hide_index=True)
 
 with st.expander("See every product at every warehouse"):
     st.dataframe(plan[show].sort_values(["Warehouse", "Item Name"]),
-                 use_container_width=True, hide_index=True)
+                 width="stretch", hide_index=True)
 
 buffer = io.BytesIO()
 plan[show].sort_values(["Warehouse", "Item Name"]).to_excel(buffer, index=False)

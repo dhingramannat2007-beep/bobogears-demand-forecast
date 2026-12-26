@@ -13,6 +13,10 @@ The app picks Supabase when SUPABASE_URL and SUPABASE_KEY are in Streamlit's
 Secrets, and MemoryStore otherwise.
 """
 
+import base64
+import io
+import json
+
 import pandas as pd
 from postgrest.types import ReturnMethod
 
@@ -88,6 +92,20 @@ def _plan_rows(bid, plan, on):
     } for _, r in plan.iterrows()]
 
 
+def _bytea(value):
+    """The database hands back file contents as hex text like '\\x504b…'."""
+    if isinstance(value, str) and value.startswith("\\x"):
+        return bytes.fromhex(value[2:])
+    return bytes(value)
+
+
+class InboxFile(io.BytesIO):
+    """A file the extension sent, made to look like an uploaded file."""
+    def __init__(self, data, name, inbox_id):
+        super().__init__(data)
+        self.name, self.inbox_id = name, inbox_id
+
+
 # ─── The real store ───────────────────────────────────────────────────────────
 class SupabaseStore:
     needs_sign_in = True
@@ -121,6 +139,38 @@ class SupabaseStore:
     def invite(self, email):
         self.db.table("invites").upsert({"business_id": self.business_id, "email": email.strip().lower()},
                                         ignore_duplicates=True).execute()
+
+    # Chrome extension link codes
+    def new_link_code(self, url, key, label=None):
+        """
+        A one-time code for the extension. It packs the database address,
+        the public key and a secret part into one line the seller pastes once.
+        Only a fingerprint of the secret part is kept in the database.
+        """
+        secret = self.db.rpc("create_sync_code", {"bid": self.business_id, "link_label": label}).execute().data
+        packed = json.dumps({"u": url, "k": key, "c": secret}, separators=(",", ":")).encode()
+        return "BOBO-" + base64.urlsafe_b64encode(packed).decode().rstrip("=")
+
+    def links(self):
+        return (self.db.table("sync_links").select("id,label,created_at,last_used")
+                .eq("business_id", self.business_id).eq("revoked", False).order("created_at").execute().data)
+
+    def revoke_link(self, link_id):
+        self.db.table("sync_links").update({"revoked": True}).eq("id", link_id).execute()
+
+    def inbox_waiting(self):
+        """Files the extension sent that the app hasn't read yet, oldest first."""
+        rows = (self.db.table("inbox").select("id,filename,content,received_at")
+                .eq("business_id", self.business_id).is_("processed_at", "null")
+                .order("id").limit(50).execute().data)
+        return [InboxFile(_bytea(r["content"]), r["filename"], r["id"]) for r in rows]
+
+    def inbox_done(self, inbox_id, note=None):
+        self.db.table("inbox").update({"processed_at": pd.Timestamp.now(tz="UTC").isoformat(), "note": note}).eq("id", inbox_id).execute()
+
+    def inbox_recent(self, n=10):
+        return (self.db.table("inbox").select("filename,received_at,note")
+                .eq("business_id", self.business_id).order("id", desc=True).limit(n).execute().data)
 
     # Saving (rows already saved are skipped, so re-uploading is harmless)
     def _save(self, table, rows, keys):
@@ -170,6 +220,9 @@ class SupabaseStore:
 class MemoryStore:
     """Keeps data only for this browser tab, like the old app."""
     needs_sign_in = False
+
+    def inbox_waiting(self):
+        return []  # the extension needs the real database
 
     def __init__(self):
         self.business_id = "local"
